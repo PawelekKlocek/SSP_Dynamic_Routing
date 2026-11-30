@@ -1,0 +1,14 @@
+                                                   static       dynamic
+Czas pomiaru [s]                                      182           182
+Śr. łączna przepustowość [Mb/s]                     33.84         48.02
+Min. łączna przepustowość [Mb/s]                    14.35         27.69
+Straty - ruch tła [%]                                3.75          3.48
+Straty - bursty [%]                                 50.32         19.64
+Śr. jitter [ms]                                     1.094         4.380
+Liczba burstów                                         54            54
+Ruch burstów, który dotarł [%]                       49.7          80.4
+Bursty dostarczone w >= 95% [%]                      29.6          42.6
+Dostarczenie burstu - mediana [%]                    72.9          89.5
+Dostarczenie - najgorsze 10% burstów [%]              0.0          52.3
+Pominięte wiersze iperfa (sumy/artefakty)             111           167
+Reroute'y (w tym z awarii łącza)                    0 (0)        25 (0)
