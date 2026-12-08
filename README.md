@@ -9,12 +9,50 @@ oraz topologia testowa w Mininecie.
 - `topo.py` – topologia Mininet budowana z `links.json` (łącza TCLink z limitem pasma i opóźnieniem 2 ms).
 - `draw_topology.py` – rysuje topologię z `links.json` do `docs/topology.png`.
 - `controller.py` – aplikacja Ryu:
-  - wykrywanie topologii przez LLDP,
-  - pomiar obciążenia łączy ze statystyk portów (co 2 s),
+  - wykrywanie topologii przez LLDP i reakcja na `PortStatus` przy awarii łącza,
+  - pomiar obciążenia łączy ze statystyk portów oraz prędkości flowów (co 2 s),
+  - osobna ścieżka dla każdego flowu IP (adresy, protokół i porty UDP/TCP),
   - wagi łączy zależne od wolnego pasma i Dijkstra dla nowych przepływów,
-  - przełączanie przepływu na inną ścieżkę, gdy łącze przekracza 80% zajętości,
-  - proxy ARP,
+  - przełączanie flowu po przekroczeniu 80% zajętości, z celem zejścia poniżej 70%,
+  - przenoszenie flowów z zerwanej ścieżki oraz ochrona przed flappingiem,
+  - proxy ARP i flood tylko na porty hostów,
   - tryb statyczny (najkrótsza ścieżka po liczbie skoków) do porównania.
+- `traffic.py` – generator ruchu UDP: ruch tła między wszystkimi parami hostów oraz losowe bursty.
+- `analyze.py` – analiza logów `iperf` i porównanie trybu `static` z `dynamic`.
+- `INSTRUKCJA.md` – pełny przebieg instalacji, uruchomienia pomiarów, awarii łącza i analizy.
+- `results/` – przykładowe wyniki pomiarów i wykresy.
+
+Sterowanie routingiem jest domyślnie dynamiczne. Tryb statyczny włącza zmienna
+`ROUTING_MODE=static`.
+
+## Ruch i analiza
+
+Generator ruchu sam uruchamia topologię Mininetu i zapisuje logi do `logs/<label>/`:
+
+```bash
+# demo ruchu bez limitu czasu
+sudo python3 traffic.py
+
+# pomiar dynamiczny
+sudo python3 traffic.py --duration 180 --label dynamic
+
+# pomiar statyczny
+sudo python3 traffic.py --duration 180 --label static
+
+# analiza obu pomiarów
+sudo chown -R $USER logs
+python3 analyze.py
+```
+
+`analyze.py` zapisuje do `results/` tabelę `summary.txt` oraz wykresy:
+`throughput.png`, `burst_delivery.png` i `burst_delivery_cdf.png`.
+
+Przykładowy pomiar zapisany w repozytorium trwał 182 s. Tryb dynamiczny osiągnął
+średnią przepustowość 48,02 Mb/s wobec 33,84 Mb/s w trybie statycznym, a dostarczenie
+burstów wyniosło odpowiednio 80,4% i 49,7%. Szczegółowa tabela znajduje się w
+`results/summary.txt`. Scenariusz awarii łącza opisano w `INSTRUKCJA.md`.
+
+Pełna instrukcja uruchomienia znajduje się w [`INSTRUKCJA.md`](INSTRUKCJA.md).
 
 ## Topologia
 
