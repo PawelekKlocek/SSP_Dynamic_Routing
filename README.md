@@ -17,42 +17,11 @@ oraz topologia testowa w Mininecie.
   - przenoszenie flowów z zerwanej ścieżki oraz ochrona przed flappingiem,
   - proxy ARP i flood tylko na porty hostów,
   - tryb statyczny (najkrótsza ścieżka po liczbie skoków) do porównania.
-- `traffic.py` – generator ruchu UDP: ruch tła między wszystkimi parami hostów oraz losowe bursty.
-- `analyze.py` – analiza logów `iperf` i porównanie trybu `static` z `dynamic`.
-- `INSTRUKCJA.md` – pełny przebieg instalacji, uruchomienia pomiarów, awarii łącza i analizy.
-- `results/` – przykładowe wyniki pomiarów i wykresy.
-
-Sterowanie routingiem jest domyślnie dynamiczne. Tryb statyczny włącza zmienna
-`ROUTING_MODE=static`.
-
-## Ruch i analiza
-
-Generator ruchu sam uruchamia topologię Mininetu i zapisuje logi do `logs/<label>/`:
-
-```bash
-# demo ruchu bez limitu czasu
-sudo python3 traffic.py
-
-# pomiar dynamiczny
-sudo python3 traffic.py --duration 180 --label dynamic
-
-# pomiar statyczny
-sudo python3 traffic.py --duration 180 --label static
-
-# analiza obu pomiarów
-sudo chown -R $USER logs
-python3 analyze.py
-```
-
-`analyze.py` zapisuje do `results/` tabelę `summary.txt` oraz wykresy:
-`throughput.png`, `burst_delivery.png` i `burst_delivery_cdf.png`.
-
-Przykładowy pomiar zapisany w repozytorium trwał 182 s. Tryb dynamiczny osiągnął
-średnią przepustowość 48,02 Mb/s wobec 33,84 Mb/s w trybie statycznym, a dostarczenie
-burstów wyniosło odpowiednio 80,4% i 49,7%. Szczegółowa tabela znajduje się w
-`results/summary.txt`. Scenariusz awarii łącza opisano w `INSTRUKCJA.md`.
-
-Pełna instrukcja uruchomienia znajduje się w [`INSTRUKCJA.md`](INSTRUKCJA.md).
+- `traffic.py` – stawia sieć z `topo.py` i generuje ruch UDP iperfem: ruch tła każdy-z-każdym
+  oraz losowe bursty z `h1`.
+- `analyze.py` – analiza logów iperfa i kontrolera, porównanie trybu `static` z `dynamic`.
+- `INSTRUKCJA.md` – krok po kroku: instalacja, demo, awaria łącza, pomiary i analiza.
+- `results/` – wyniki pomiaru static vs dynamic (tabela i wykresy).
 
 ## Topologia
 
@@ -66,28 +35,116 @@ Między `s1` a `s7` są trzy rozłączne ścieżki o różnej przepustowości:
 - dolna `s1-s5-s6-s7` – 15 Mb/s,
 
 oraz łącza poprzeczne `s2-s4` i `s4-s6` (10 Mb/s). Grubość linii na rysunku odpowiada przepustowości łącza.
-Hosty `h1`, `h2` (przy `s1`) i `h3`, `h4` (przy `s7`) generują główny ruch, a `h5` (przy `s3`) i `h6` (przy `s5`)
-służą do dociążania górnej i dolnej ścieżki. Łącza host–switch (linie przerywane) mają 100 Mb/s,
-żeby wąskim gardłem był rdzeń sieci.
+Hosty są podłączone do `s1` (`h1`, `h2`), `s7` (`h3`, `h4`), `s3` (`h5`) i `s5` (`h6`).
+Łącza host–switch (linie przerywane) mają 100 Mb/s, żeby wąskim gardłem był rdzeń sieci.
 
 Topologia jest opisana w `links.json`, a `topo.py` tworzy z niej sieć w Mininecie: w klasie `Topo`
 dodaje switche (`addSwitch`), hosty (`addHost`) i łącza (`addLink` z parametrami `bw` i `delay`),
 a następnie łączy sieć ze zdalnym kontrolerem (`RemoteController`). Rysunek generuje `draw_topology.py`.
 
+### Ruch w sieci
+
+Ruch generuje `traffic.py` (UDP, iperf2):
+
+- **tło** – każdy host wysyła do każdego innego stały strumień 0,5 Mb/s (30 strumieni, razem 15 Mb/s),
+- **bursty** – `h1` co 2–5 s wysyła nowy flow do losowego hosta: 2–6 Mb/s przez 10–30 s.
+  Kilka burstów trwa naraz, więc łącza na trasie `h1` przekraczają próg 80% i kontroler musi przenosić flowy.
+
+Bursty są losowane ze stałym seedem (`--seed 42`), więc pomiary static i dynamic dostają ten sam scenariusz.
+
+## Narzędzia
+
+| Narzędzie | Do czego | Dlaczego |
+|---|---|---|
+| Mininet | emulacja sieci (switche, hosty, łącza) | standard w ćwiczeniach SDN, cała sieć na jednej maszynie; `TCLink` (tc) ogranicza pasmo i dodaje opóźnienie łączy |
+| Open vSwitch | switche w Mininecie | obsługuje OpenFlow 1.3 i zgłasza `PortStatus` przy awarii łącza |
+| Ryu 4.34 + eventlet 0.30.2 | kontroler SDN | kontroler w Pythonie, prosty model zdarzeń i gotowe wykrywanie topologii (`ryu.topology`, LLDP); 4.34 to ostatnie wydanie Ryu, a nowsze wersje eventlet są z nim niekompatybilne |
+| OpenFlow 1.3 | protokół kontroler–switch | statystyki portów i flowów (`OFPPortStatsRequest`, `OFPFlowStatsRequest`) potrzebne do pomiaru obciążenia |
+| networkx | graf topologii, Dijkstra | gotowe algorytmy grafowe z wagami, nie trzeba pisać własnego Dijkstry |
+| iperf2 | generowanie ruchu UDP i pomiar | wielu klientów naraz na jednym porcie (szczegóły niżej) |
+| matplotlib | wykresy wyników i rysunek topologii | standardowa biblioteka do wykresów w Pythonie |
+
+**Dlaczego iperf2, a nie iperf3.** iperf3 obsługuje tylko jednego klienta naraz na porcie – drugi klient
+w trakcie testu dostaje „server is busy” i jest odrzucany. U nas to by nie przeszło:
+
+- bursty z `h1` lecą na jeden port (5100) każdego hosta, a często 2–3 bursty idą naraz do tego samego odbiorcy,
+- ruch każdy-z-każdym wymagałby osobnego serwera iperf3 na każdą parę oraz puli portów na bursty
+  i pilnowania, który jest wolny.
+
+iperf2 przyjmuje wielu klientów naraz na jednym porcie, także po UDP. Dodatkowo jest od razu w Mininecie
+(komenda `iperf h1 h3` w CLI to iperf2) i ma wyjście CSV (`-y C`) z raportem co sekundę: przepustowość,
+jitter i straty dla każdej sesji, co łatwo wczytać w `analyze.py`.
+
+Koszt: przy wielu klientach na jednym porcie iperf2 tworzy artefakty – wiersze sumaryczne, sesje-zombie
+po zgubionym FIN i wsteczne raporty. `analyze.py` je odfiltrowuje (wiersz „Pominięte wiersze iperfa” w wynikach).
+
 ## Uruchomienie
 
+Instalacja (Ubuntu):
+
 ```bash
-# terminal 1 – kontroler
-ryu-manager --observe-links --ofp-tcp-listen-port 6633 controller.py
-# tryb statyczny:
-ROUTING_MODE=static ryu-manager --observe-links --ofp-tcp-listen-port 6633 controller.py
-
-# terminal 2 – sieć
-sudo python3 topo.py
-
-# rysunek topologii
-python3 draw_topology.py
+sudo apt install mininet openvswitch-switch iperf python3-networkx python3-matplotlib
+pip3 install ryu==4.34 eventlet==0.30.2
+mkdir -p logs && sudo chown -R $USER logs
 ```
+
+Pomiar – kontroler w pierwszym terminalu, ruch w drugim. `traffic.py` sam stawia sieć, więc `topo.py`
+nie jest wtedy potrzebne. Log kontrolera musi trafić do `logs/ryu_<label>.log`, bo z niego
+`analyze.py` liczy reroute'y.
+
+```bash
+# T1 – kontroler (dynamic)
+ryu-manager --observe-links --ofp-tcp-listen-port 6633 controller.py 2>&1 | tee logs/ryu_dynamic.log
+# T2 – sieć i ruch przez 180 s
+sudo mn -c
+sudo python3 traffic.py --duration 180 --label dynamic
+
+# T1 – kontroler (static)
+ROUTING_MODE=static ryu-manager --observe-links --ofp-tcp-listen-port 6633 controller.py 2>&1 | tee logs/ryu_static.log
+# T2
+sudo mn -c
+sudo python3 traffic.py --duration 180 --label static
+
+# analiza obu pomiarów -> results/
+sudo chown -R $USER logs
+python3 analyze.py
+```
+
+Inne tryby `traffic.py`:
+
+```bash
+sudo python3 traffic.py         # ruch bez limitu czasu, Ctrl+C kończy
+sudo python3 traffic.py --cli   # ruch + CLI Mininetu, np. do awarii łącza: link s1 s4 down / link s1 s4 up
+```
+
+Sama topologia bez ruchu (ręczne testy w CLI): `sudo python3 topo.py`.
+Rysunek topologii: `python3 draw_topology.py`. Szczegóły i typowe problemy: [`INSTRUKCJA.md`](INSTRUKCJA.md).
+
+## Wyniki
+
+Pomiar static i dynamic, po 182 s, ten sam scenariusz ruchu (54 bursty). Pełna tabela: `results/summary.txt`.
+
+| | static | dynamic |
+|---|---:|---:|
+| Śr. łączna przepustowość [Mb/s] | 33,84 | 48,02 |
+| Min. łączna przepustowość [Mb/s] | 14,35 | 27,69 |
+| Straty – ruch tła [%] | 3,75 | 3,48 |
+| Straty – bursty [%] | 50,32 | 19,64 |
+| Ruch burstów, który dotarł [%] | 49,7 | 80,4 |
+| Dostarczenie burstu – mediana [%] | 72,9 | 89,5 |
+| Śr. jitter [ms] | 1,094 | 4,380 |
+| Reroute'y | 0 | 25 |
+
+W trybie statycznym flowy z `h1` do `h3`/`h4` zawsze idą środkową ścieżką `s1-s4-s7`, która przy kilku
+burstach naraz się zapycha – ok. 40% burstów nie dociera wcale. Tryb dynamiczny przenosi flowy z przeciążonych
+łączy na inne ścieżki (25 reroute'ów) i dostarcza 80% ruchu burstów zamiast 50%. Kosztem jest wyższy
+średni jitter (4,4 ms zamiast 1,1 ms).
+
+![Przepustowość](results/throughput.png)
+
+![Dostarczenie burstów](results/burst_delivery.png)
+
+![CDF dostarczenia burstów](results/burst_delivery_cdf.png)
 
 ## Literatura
 
